@@ -1,0 +1,61 @@
+[Language]
+Information=CelShadow (Cel Shading) English translation
+SubLanguage=English
+
+[Effect]
+装飾=Decoration
+
+[CelShadow]
+CelShadow=CelShadow
+セル影=Cel Shading
+光源=Light Source
+X=X
+Y=Y
+光源座標=Light Position
+照射半径=Light Radius
+自動=Auto
+照射形状=Light Shape
+円=Circle
+四角形=Rectangle
+三角形=Triangle
+縦横比=Aspect Ratio
+中心X=Center X
+中心Y=Center Y
+照射中心=Light Pivot
+回転=Rotation
+形状=Shape
+凹凸の強さ=Relief Strength
+全体の範囲=Overall Range
+細部の範囲=Detail Range
+細部の強さ=Detail Strength
+丸型=Rounded
+直線=Linear
+スムーズ=Smooth
+丸み=Roundness
+平滑化=Smoothing
+輪郭検出=Edge Detection
+輪郭しきい値=Edge Threshold
+色境界の強さ=Color Edge Strength
+線画の強さ=Line Art Strength
+線画検出範囲=Line Detection Radius
+外周のみ=Outer Contour Only
+影設定=Shadow Settings
+影の範囲=Shadow Range
+影の濃さ=Shadow Opacity
+影のぼかし=Shadow Softness
+影色=Shadow Color
+2影を有効化=Enable Second Shadow
+2影の範囲=Second Shadow Range
+2影の濃さ=Second Shadow Opacity
+2影色=Second Shadow Color
+合成方法=Blend Mode
+乗算=Multiply
+通常=Normal
+確認用=Preview
+表示モード=Display Mode
+輪郭=Edges
+距離マップ=Distance Map
+高さマップ=Height Map
+法線マップ=Normal Map
+ライティング=Lighting
+影のみ=Shadows Only

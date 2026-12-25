@@ -1,0 +1,840 @@
+--information:CelShadow v1.0.0「セル影」
+--label:装飾
+
+--group:光源,true
+--track@light_x:X,-32768,32768,0,0.1
+--track@light_y:Y,-32768,32768,0,0.1
+--trackgroup@light_x,light_y:光源座標
+--track@light_radius:照射半径,0,32768,0,1,自動
+--select@light_shape:照射形状=0,円=0,四角形=1,三角形=2
+--track@light_aspect:縦横比,-100,100,0,0.1
+--track@shape_center_x:中心X,-32768,32768,0,0.1
+--track@shape_center_y:中心Y,-32768,32768,0,0.1
+--trackgroup@shape_center_x,shape_center_y:照射中心
+--track@shape_rotation:回転,-3600,3600,0,0.1
+--group:形状,false
+--track@relief_strength:凹凸の強さ,0,500,100,1
+--track@global_radius:全体の範囲,1,500,150,1
+--track@detail_radius:細部の範囲,1,500,50,1
+--track@detail_strength:細部の強さ,0,100,30,1
+--select@height_shape:形状=0,丸型=0,直線=1,スムーズ=2
+--track@roundness:丸み,0.1,5.0,1.0,0.1
+--track@smoothing:平滑化,0,50,5,1
+--group:輪郭検出,false
+--track@edge_threshold:輪郭しきい値,0,100,15,1
+--track@color_weight:色境界の強さ,0,100,60,1
+--track@line_weight:線画の強さ,0,100,40,1
+--track@line_radius:線画検出範囲,1,20,3,1
+--check@outer_only:外周のみ,false
+--group:影設定,true
+--track@shadow_threshold:影の範囲,-100,100,35,1
+--track@shadow_opacity:影の濃さ,0,100,60,1
+--track@shadow_softness:影のぼかし,0,100,3,1
+--color@shadow_color:影色,0x9c91c7
+--check@second_shadow:2影を有効化,false
+--track@second_threshold:2影の範囲,-100,100,0,1
+--track@second_opacity:2影の濃さ,0,100,80,1
+--color@second_color:2影色,0x665786
+--select@blend_mode:合成方法=0,乗算=0,通常=1
+--group:確認用,false
+--select@display_mode:表示モード=0,通常=0,輪郭=1,距離マップ=2,高さマップ=3,法線マップ=4,ライティング=5,影のみ=6
+--group
+
+--[[pixelshader@CelShadowSeeds:
+Texture2D<float4> sourceImage : register(t0);
+
+cbuffer SeedParameters : register(b0)
+{
+    float4 image;
+    float4 detection;
+    float4 encoding;
+};
+
+static const float alphaThreshold = 1.0 / 1024.0;
+static const float3 lumaWeights = float3(0.2126, 0.7152, 0.0722);
+static const float normalizationRGB = 0.5773502692;
+
+float3 StraightRGB(float4 rgba)
+{
+    return saturate(rgba.rgb / max(rgba.a, alphaThreshold));
+}
+
+float ColorEdge(float4 first, float4 second)
+{
+    if (min(first.a, second.a) <= alphaThreshold)
+        return 0.0;
+
+    return length(StraightRGB(first) - StraightRGB(second)) * normalizationRGB;
+}
+
+float2 WeightedLuma(float4 rgba)
+{
+    if (rgba.a <= alphaThreshold)
+        return 0.0;
+
+    // Clamping to alpha gives the same result as clamping straight RGB
+    // and multiplying by alpha, without an unpremultiply per sample.
+    return float2(dot(clamp(rgba.rgb, 0.0, rgba.a), lumaWeights), rgba.a);
+}
+
+float2 EncodeSeed(int2 p)
+{
+    if (encoding.x < 0.5)
+        return float2(p + 1);
+
+    // Encode each 14-bit coordinate as a positive normal half-float.
+    // Even (0,0) produces a nonzero pair, so zero remains the invalid seed.
+    return float2(f16tof32(uint(p.x) + 0x400u), f16tof32(uint(p.y) + 0x400u));
+}
+
+float4 CelShadowSeeds(float4 position : SV_Position) : SV_Target
+{
+    int2 p = (int2)position.xy;
+    int2 size = (int2)image.xy;
+    bool outlineDebug = image.w > 0.5;
+    float4 center = sourceImage.Load(int3(p, 0));
+    if (center.a <= alphaThreshold)
+    {
+        if (outlineDebug)
+            return center.a <= 0.0 ? center : float4(0.0, 0.0, 0.0, center.a);
+
+        return 0.0;
+    }
+
+    float4 left = sourceImage.Load(int3(p - int2(1, 0), 0));
+    float4 right = sourceImage.Load(int3(p + int2(1, 0), 0));
+    float4 up = sourceImage.Load(int3(p - int2(0, 1), 0));
+    float4 down = sourceImage.Load(int3(p + int2(0, 1), 0));
+    // The image boundary alone does not seed an edge. An opaque rectangle
+    // reaching all four texture borders can therefore have no global seeds.
+    bool globalSeed = (p.x > 0 && left.a <= alphaThreshold)
+        || (p.x + 1 < size.x && right.a <= alphaThreshold)
+        || (p.y > 0 && up.a <= alphaThreshold)
+        || (p.y + 1 < size.y && down.a <= alphaThreshold);
+
+    bool detailSeed = false;
+    if (image.z > 0.5)
+    {
+        if (detection.y > detection.x)
+        {
+            float colorEdge = max(ColorEdge(left, right), ColorEdge(up, down));
+            detailSeed = colorEdge * detection.y > detection.x;
+        }
+
+        if (!detailSeed && detection.z > detection.x)
+        {
+            float2 luma = WeightedLuma(center) + WeightedLuma(left)
+                + WeightedLuma(right) + WeightedLuma(up) + WeightedLuma(down);
+            int radius = (int)detection.w;
+            [loop]
+            for (int distance = 2; distance <= radius; ++distance)
+            {
+                luma += WeightedLuma(sourceImage.Load(int3(p - int2(distance, 0), 0)));
+                luma += WeightedLuma(sourceImage.Load(int3(p + int2(distance, 0), 0)));
+                luma += WeightedLuma(sourceImage.Load(int3(p - int2(0, distance), 0)));
+                luma += WeightedLuma(sourceImage.Load(int3(p + int2(0, distance), 0)));
+            }
+
+            float centerLuma = dot(StraightRGB(center), lumaWeights);
+            float lineEdge = max(0.0, luma.x / luma.y - centerLuma);
+            detailSeed = lineEdge * detection.z > detection.x;
+        }
+    }
+
+    if (outlineDebug)
+        return float4(globalSeed ? center.a : 0.0, detailSeed ? center.a : 0.0, 0.0, center.a);
+
+    float2 seed = EncodeSeed(p);
+    return float4(globalSeed ? seed : float2(0.0, 0.0),
+        detailSeed ? seed : float2(0.0, 0.0));
+}
+]]
+
+--[[pixelshader@CelShadowJump:
+Texture2D<float4> seedMap : register(t0);
+
+cbuffer JumpParameters : register(b0)
+{
+    float jumpSize;
+    float detailEnabled;
+    float packedCoordinates;
+};
+
+float2 DecodeSeed(float2 encoded)
+{
+    if (packedCoordinates < 0.5)
+        return encoded - 1.0;
+
+    return float2(f32tof16(encoded.x), f32tof16(encoded.y)) - 1024.0;
+}
+
+void ConsiderSeed(float2 pixel, float2 candidate, inout float2 bestSeed, inout float bestDistance)
+{
+    if (candidate.x > 0.0)
+    {
+        float2 offset = pixel - DecodeSeed(candidate);
+        float distance = dot(offset, offset);
+        if (distance < bestDistance)
+        {
+            bestDistance = distance;
+            bestSeed = candidate;
+        }
+    }
+}
+
+float4 CelShadowJump(float4 position : SV_Position) : SV_Target
+{
+    int2 pixel = int2(position.xy);
+    int jump = (int)jumpSize;
+    float4 bestSeed = 0.0;
+    float2 bestDistance = 1.0e20;
+
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            int2 neighbor = pixel + int2(x, y) * jump;
+            // Load returns zero outside the texture, the same as an invalid seed.
+            float4 candidate = seedMap.Load(int3(neighbor, 0));
+            ConsiderSeed(pixel, candidate.rg, bestSeed.rg, bestDistance.x);
+            if (detailEnabled > 0.5)
+                ConsiderSeed(pixel, candidate.ba, bestSeed.ba, bestDistance.y);
+        }
+    }
+
+    return bestSeed;
+}
+]]
+
+--[[pixelshader@CelShadowHeight:
+Texture2D<float4> sourceImage : register(t0);
+Texture2D<float4> seedMap : register(t1);
+
+cbuffer HeightParameters : register(b0)
+{
+    float globalRadius;
+    float detailRadius;
+    float detailWeight;
+    float heightScale;
+
+    float shape;
+    float roundness;
+    float packedCoordinates;
+    float distanceDebug;
+    float analysisDivisor;
+};
+
+float RadiusFraction(float2 pixel, float2 encoded, float radius)
+{
+    // A layer with no seed has a constant, fully raised surface.
+    if (encoded.x <= 0.0)
+        return 1.0;
+
+    float2 seed = encoded - 1.0;
+    if (packedCoordinates > 0.5)
+        seed = float2(f32tof16(encoded.x), f32tof16(encoded.y)) - 1024.0;
+
+    return saturate(length(pixel - seed) / radius);
+}
+
+float ProfileHeight(float t)
+{
+    float profile = t;
+    if (shape < 0.5)
+        profile = sqrt(max(0.0, t * (2.0 - t)));
+    else if (shape > 1.5)
+        profile = smoothstep(0.0, 1.0, t);
+
+    return pow(profile, roundness);
+}
+
+float ReadCoverage(int2 pixel)
+{
+    int scale = (int)analysisDivisor;
+    int2 start = pixel * scale;
+    float alpha = 0.0;
+    [branch]
+    if (scale == 1)
+    {
+        alpha = sourceImage.Load(int3(pixel, 0)).a;
+    }
+    else
+    {
+        uint w, h;
+        sourceImage.GetDimensions(w, h);
+        int2 count = min(int2(w, h) - start, int2(scale, scale));
+        [loop]
+        for (int y = 0; y < count.y; ++y)
+        {
+            [loop]
+            for (int x = 0; x < count.x; ++x)
+                alpha += sourceImage.Load(int3(start + int2(x, y), 0)).a;
+        }
+        alpha /= max(1, count.x * count.y);
+    }
+    return alpha;
+}
+
+float4 CelShadowHeight(float4 position : SV_Position) : SV_Target
+{
+    int2 pixel = int2(position.xy);
+    float coverage = ReadCoverage(pixel);
+    if (coverage <= 0.0)
+    {
+        if (distanceDebug > 0.5 && analysisDivisor == 1.0)
+            return sourceImage.Load(int3(pixel, 0));
+        return 0.0;
+    }
+
+    float4 seed = seedMap.Load(int3(pixel, 0));
+    float globalDistance = RadiusFraction(pixel, seed.rg, globalRadius);
+    float detailDistance = 0.0;
+    if (detailWeight > 0.0)
+        detailDistance = RadiusFraction(pixel, seed.ba, detailRadius);
+
+    if (distanceDebug > 0.5)
+        return float4(globalDistance * coverage, detailDistance * coverage, 0.0, coverage);
+
+    float globalHeight = globalRadius * ProfileHeight(globalDistance);
+    float detailHeight = 0.0;
+    if (detailWeight > 0.0)
+        detailHeight = detailWeight * detailRadius * ProfileHeight(detailDistance);
+    float height = (globalHeight + detailHeight) / heightScale;
+
+    // RG hold (height * alpha, alpha). B carries the original coverage for derivatives.
+    return float4(height * coverage, coverage, coverage, 0.0);
+}
+]]
+
+--[[pixelshader@CelShadowGaussian:
+Texture2D<float4> heightMap : register(t0);
+SamplerState linearBorder : register(s0);
+
+cbuffer GaussianParameters : register(b0)
+{
+    float2 pixelSize;
+    float radius;
+    float initialRatio;
+
+    float2 stepUV;
+    float ratioChange;
+};
+
+float4 CelShadowGaussian(float4 position : SV_Position) : SV_Target
+{
+    int2 pixel = int2(position.xy);
+    float2 uv = (float2(pixel) + 0.5) * pixelSize;
+    float4 center = heightMap.Load(int3(pixel, 0));
+    float2 weighted = center.rg;
+    float totalWeight = 1.0;
+    float weight = 1.0;
+    float ratio = initialRatio;
+
+    // Merge adjacent taps on each side with linear filtering of the weighted pair.
+    // The Gaussian recurrence avoids an exponential per tap.
+    [loop]
+    for (int tap = 1; tap <= (int)radius; tap += 2)
+    {
+        float firstWeight = weight * ratio;
+        ratio *= ratioChange;
+        float secondWeight = 0.0;
+        weight = firstWeight;
+        if (tap < (int)radius)
+        {
+            secondWeight = weight * ratio;
+            weight = secondWeight;
+            ratio *= ratioChange;
+        }
+
+        float pairWeight = firstWeight + secondWeight;
+        float2 offset = stepUV * (tap + secondWeight / pairWeight);
+        weighted += pairWeight * (heightMap.SampleLevel(linearBorder, uv + offset, 0).rg
+            + heightMap.SampleLevel(linearBorder, uv - offset, 0).rg);
+        totalWeight += 2.0 * pairWeight;
+    }
+
+    return float4(weighted / totalWeight, center.b, 0.0);
+}
+]]
+
+--[[pixelshader@CelShadowLighting:
+Texture2D<float4> sourceImage : register(t0);
+Texture2D<float4> heightMap : register(t1);
+
+cbuffer CelShadowLightingParams : register(b0)
+{
+    float4 lightCircle;
+    float4 thresholdsAndMode;
+    float4 geometry; // height scale, relief, second shadow, use height-map coverage
+    float4 footprint;
+    float4 shapePose;
+};
+
+float ReadNormalizedHeight(float4 sampleValue)
+{
+    return sampleValue.g > 0.0 ? saturate(sampleValue.r / sampleValue.g) : 0.0;
+}
+
+float ReadNeighborHeight(int2 pixel, float centerHeight)
+{
+    float4 neighbor = heightMap.Load(int3(pixel, 0));
+    return neighbor.b > 0.0 && neighbor.g > 0.0 ? ReadNormalizedHeight(neighbor) : centerHeight;
+}
+
+float3 SurfaceNormal(int2 pixel)
+{
+    if (geometry.y <= 0.0)
+    {
+        return float3(0.0, 0.0, 1.0);
+    }
+
+    float centerHeight = ReadNormalizedHeight(heightMap.Load(int3(pixel, 0)));
+    float leftHeight = ReadNeighborHeight(pixel + int2(-1, 0), centerHeight);
+    float rightHeight = ReadNeighborHeight(pixel + int2(1, 0), centerHeight);
+    float upHeight = ReadNeighborHeight(pixel + int2(0, -1), centerHeight);
+    float downHeight = ReadNeighborHeight(pixel + int2(0, 1), centerHeight);
+    float2 gradient = float2(rightHeight - leftHeight, downHeight - upHeight) * (0.5 * geometry.x);
+    return normalize(float3(-gradient * geometry.y, 1.0));
+}
+
+float ShadowMask(float lighting, float cutoff, float softness)
+{
+    if (softness > 0.0)
+    {
+        return 1.0 - smoothstep(cutoff - softness, cutoff + softness, lighting);
+    }
+    return 1.0 - step(cutoff, lighting);
+}
+
+// A normalized distance of one is the outer reach of each light.
+// The triangle's three side planes meet at the same vertices as the GUI guide.
+float LightDistanceSquared(float2 pixelCenter)
+{
+    // Undo rotation before evaluating the aspect-adjusted shape. Its
+    // position affects attenuation only; the light vector uses the XY anchor.
+    float2 delta = pixelCenter - shapePose.xy;
+    float2 p = float2(delta.x * shapePose.z + delta.y * shapePose.w,
+                      delta.y * shapePose.z - delta.x * shapePose.w) * footprint.xy;
+    float radiusSquared = lightCircle.z * lightCircle.z;
+    if (footprint.z < 0.5)
+        return dot(p, p) / radiusSquared;
+
+    float distanceToSide = footprint.z < 1.5
+        ? max(abs(p.x), abs(p.y))
+        : max(2.0 * p.y, 1.7320508075688772 * abs(p.x) - p.y);
+    return distanceToSide * distanceToSide / radiusSquared;
+}
+
+float4 CelShadowLighting(float4 position : SV_Position) : SV_Target
+{
+    int2 pixel = int2(position.xy);
+    int displayMode = (int)thresholdsAndMode.w;
+    bool cacheOutput = displayMode == 0 || displayMode == 6;
+    // B is unblurred coverage. Flat lighting reads the input at analysis size.
+    float4 source = 0.0;
+    if (geometry.w > 0.5)
+        source.a = heightMap.Load(int3(pixel, 0)).b;
+    else
+        source = sourceImage.Load(int3(pixel, 0));
+    if (source.a <= 0.0)
+    {
+        return cacheOutput ? float4(0.0, 0.0, 0.0, 0.0) : source;
+    }
+
+    if (displayMode == 3)
+    {
+        float height = ReadNormalizedHeight(heightMap.Load(int3(pixel, 0)));
+        return float4(height.xxx * source.a, source.a);
+    }
+
+    if (displayMode == 4)
+    {
+        float3 normal = SurfaceNormal(pixel);
+        return float4((normal * 0.5 + 0.5) * source.a, source.a);
+    }
+
+    // The unlit value lies below both thresholds even at maximum softness.
+    static const float unlitLighting = -2.125;
+    static const float weakLightSoftness = 0.12;
+    float2 toLight = lightCircle.xy - position.xy;
+    float relativeDistanceSquared = LightDistanceSquared(position.xy);
+    float attenuation = 0.0;
+    float lighting = unlitLighting;
+    [branch]
+    if (relativeDistanceSquared < 1.0)
+    {
+        attenuation = 1.0 - smoothstep(0.0, 1.0, relativeDistanceSquared * relativeDistanceSquared);
+        float3 lightDirection = normalize(float3(toLight, lightCircle.w));
+        float directionalLighting = dot(SurfaceNormal(pixel), lightDirection);
+        lighting = lerp(unlitLighting, directionalLighting, attenuation);
+    }
+
+    if (displayMode == 5)
+    {
+        float gray = saturate(lighting * 0.5 + 0.5);
+        return float4(gray.xxx * source.a, source.a);
+    }
+
+    float firstCutoff = thresholdsAndMode.x;
+    float secondCutoff = min(firstCutoff, thresholdsAndMode.y);
+    float baseSoftness = thresholdsAndMode.z;
+    float softness = baseSoftness + weakLightSoftness * (1.0 - attenuation);
+    float firstMask = ShadowMask(lighting, firstCutoff, softness);
+    float secondMask = geometry.z > 0.0 ? ShadowMask(lighting, secondCutoff, softness) : 0.0;
+    // Keep partial shadow strength under weak light, with crisp cel bands
+    // where the light is strong. Filter this weight with the shadow masks.
+    float hardEdgeWeight = smoothstep(0.70, 0.97, attenuation) * (1.0 - baseSoftness);
+    return float4(firstMask, secondMask, 1.0, hardEdgeWeight) * source.a;
+}
+]]
+
+--[[pixelshader@CelShadowOutput:
+Texture2D<float4> sourceImage : register(t0);
+Texture2D<float4> rawMasks : register(t1);
+SamplerState linearBorder : register(s0);
+
+cbuffer CelShadowOutputParams : register(b0)
+{
+    float4 tint1;
+    float4 tint2;
+    float4 sampling;
+    float4 shadowOptions;
+};
+
+float3 SmoothMasks(float2 uv)
+{
+    // The 5-tap binomial kernel (1, 4, 6, 4, 1) fits into three bilinear
+    // samples per axis. We can leave the common weight scale in all channels.
+    static const float offsets[3] = { -1.2, 0.0, 1.2 };
+    static const float weights[3] = { 5.0, 6.0, 5.0 };
+    float4 accumulated = 0.0;
+    [unroll]
+    for (int y = 0; y < 3; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 3; ++x)
+        {
+            float2 tap = uv + float2(offsets[x], offsets[y]) * sampling.xy;
+            accumulated += rawMasks.SampleLevel(linearBorder, tap, 0) * (weights[x] * weights[y]);
+        }
+    }
+
+    return accumulated.b > 0.0 ? saturate(accumulated.rga / accumulated.b) : float3(0.0, 0.0, 0.0);
+}
+
+float2 ThresholdMasks(float2 masks)
+{
+    // Restore the 0.5 boundary with one-pixel antialiasing.
+    float2 transitionWidth = saturate(fwidth(masks));
+    float2 antialiased = saturate((masks - 0.5) / max(transitionWidth, 1.0e-5) + 0.5);
+    return lerp(step(0.5, masks), antialiased, step(1.0e-5, transitionWidth));
+}
+
+float4 CelShadowOutput(float4 position : SV_Position) : SV_Target
+{
+    float2 masks = float2(1.0, shadowOptions.x);
+    // The buffer is either bound for the whole draw or omitted for an offscreen light.
+    if (sampling.z > 0.0)
+    {
+        float3 filtered = SmoothMasks(position.xy * sampling.xy);
+        masks = lerp(filtered.xy, ThresholdMasks(filtered.xy), filtered.z);
+        masks.y = min(masks.x, masks.y);
+    }
+
+    // Resolve derivatives above before pixels can diverge based on their alpha.
+    float4 source = sourceImage.Load(int3(int2(position.xy), 0));
+    if (source.a <= 0.0)
+    {
+        return source;
+    }
+
+    float firstOnlyMask = max(0.0, masks.x - masks.y);
+    if ((int)sampling.w == 6)
+    {
+        float gray = 0.5 * firstOnlyMask + masks.y;
+        return float4(gray.xxx * source.a, source.a);
+    }
+
+    float firstWeight = firstOnlyMask * tint1.a;
+    float secondWeight = masks.y * tint2.a;
+    if (firstWeight + secondWeight <= 0.0)
+    {
+        return source;
+    }
+
+    // Perform the same affine color blend in premultiplied RGB.
+    float3 firstTarget = shadowOptions.y > 0.0 ? tint1.rgb * source.a : source.rgb * tint1.rgb;
+    float3 secondTarget = shadowOptions.y > 0.0 ? tint2.rgb * source.a : source.rgb * tint2.rgb;
+    float3 result = source.rgb + (firstTarget - source.rgb) * firstWeight
+        + (secondTarget - source.rgb) * secondWeight;
+    return float4(result, source.a);
+}
+]]
+
+--[[pixelshader@CelShadowReduce:
+Texture2D<float4> originalImage : register(t0);
+
+cbuffer ReduceParameters : register(b0)
+{
+    float2 originalSize;
+    float divisor;
+};
+
+float4 CelShadowReduce(float4 position : SV_Position) : SV_Target
+{
+    int stride = (int)divisor;
+    int2 start = int2(position.xy) * stride;
+    int2 count = min(int2(originalSize) - start, int2(stride, stride));
+    float4 sum = 0.0;
+    // Average premultiplied samples and include partial blocks at odd borders.
+    [loop]
+    for (int y = 0; y < count.y; ++y)
+    {
+        [loop]
+        for (int x = 0; x < count.x; ++x)
+            sum += originalImage.Load(int3(start + int2(x, y), 0));
+    }
+    return sum / max(1, count.x * count.y);
+}
+]]
+
+--[[pixelshader@CelShadowPreview:
+Texture2D<float4> originalImage : register(t0);
+Texture2D<float4> diagnosticImage : register(t1);
+SamplerState linearClamp : register(s0);
+
+cbuffer PreviewParameters : register(b0)
+{
+    float2 uvScale;
+};
+
+float4 CelShadowPreview(float4 position : SV_Position) : SV_Target
+{
+    float4 source = originalImage.Load(int3(int2(position.xy), 0));
+    if (source.a <= 0.0)
+        return source;
+
+    float4 diagnostic = diagnosticImage.SampleLevel(linearClamp, position.xy * uvScale, 0);
+    float3 color = diagnostic.a > 0.0 ? diagnostic.rgb / diagnostic.a : float3(0.0, 0.0, 0.0);
+    return float4(color * source.a, source.a);
+}
+]]
+
+local width, height = obj.w, obj.h
+if width < 1 or height < 1 then return end
+
+local mode = display_mode
+local radius = light_radius
+if radius <= 0 then
+    radius = 0.4875 * math.min(width, height)
+end
+-- Match the native aspect slider. Keep the narrower axis at least one
+-- source pixel wide so the limiting values also have a finite profile.
+local aspect = light_aspect * 0.01
+local minimum = math.min(radius, 0.5)
+local radiusX = math.max(minimum, radius * (1 - math.max(0, aspect)))
+local radiusY = math.max(minimum, radius * (1 + math.min(0, aspect)))
+local maskMode = mode == 0 or mode == 6
+local showGuide = (maskMode or mode == 5) and obj.getoption("gui")
+if showGuide then
+    -- Drag the light from its pivot, keeping the user's pivot offset intact.
+    obj.setanchor("light_x,light_y", 0, "offset", shape_center_x, shape_center_y)
+end
+
+-- The pivot is light + center. Transform the footprint origin around it
+-- before applying the same rotation to the vertices and the lighting field.
+local angle = math.rad(shape_rotation % 360)
+local cosA, sinA = math.cos(angle), math.sin(angle)
+local offsetX = shape_center_x * (1 - cosA) + shape_center_y * sinA
+local offsetY = shape_center_y * (1 - cosA) - shape_center_x * sinA
+local shapeX, shapeY = light_x + offsetX, light_y + offsetY
+if showGuide then
+    local guide = {}
+    local function vertex(x, y)
+        local px, py = x * radiusX, y * radiusY
+        guide[#guide + 1] = shapeX + px * cosA - py * sinA
+        guide[#guide + 1] = shapeY + px * sinA + py * cosA
+    end
+    if light_shape == 1 then
+        vertex(-1, -1)
+        vertex( 1, -1)
+        vertex( 1,  1)
+        vertex(-1,  1)
+    elseif light_shape == 2 then
+        local halfBase = math.sqrt(3) * 0.5
+        vertex(0, -1)
+        vertex(halfBase, 0.5)
+        vertex(-halfBase, 0.5)
+    else
+        for segment = 0, 63 do
+            local angle = 2 * math.pi * segment / 64
+            vertex(math.cos(angle), math.sin(angle))
+        end
+    end
+    local segments = #guide / 2
+    obj.setanchor(guide, segments, "loop")
+end
+
+if mode == 0 and shadow_opacity == 0 and (not second_shadow or second_opacity == 0) then
+    return
+end
+
+-- Keep screen coordinates and the final composite at the original resolution.
+local original = "object"
+local originalWidth, originalHeight = width, height
+local divisor = math.ceil(math.max(width, height) / 4096)
+local centerX = width * 0.5 + light_x
+local centerY = height * 0.5 + light_y
+local lightHeight = math.max(1, radius * math.tan(math.rad(35)))
+-- Cull using the rotated footprint, independently of the point light.
+local dx = math.max(0, math.abs(shapeX) - width * 0.5)
+local dy = math.max(0, math.abs(shapeY) - height * 0.5)
+local lightOverlapsImage
+if light_shape == 0 and aspect == 0 then
+    lightOverlapsImage = dx * dx + dy * dy < radius * radius
+else
+    -- The rotated box also encloses the ellipse and the triangle.
+    local boundX = math.abs(cosA) * radiusX + math.abs(sinA) * radiusY
+    local boundY = math.abs(sinA) * radiusX + math.abs(cosA) * radiusY
+    lightOverlapsImage = dx < boundX and dy < boundY
+end
+local buildMasks = maskMode and lightOverlapsImage
+local buildHeight = mode == 2 or mode == 3
+    or (relief_strength > 0 and (mode == 4 or (mode ~= 1 and lightOverlapsImage)))
+-- Use only built-in buffers. AviUtl2 snapshots an input that is also
+-- the pixel shader target before drawing, including for successive jumps.
+local scratch = "tempbuffer"
+local reduced = divisor > 1 and (not maskMode or buildMasks)
+if reduced then
+    width = math.ceil(originalWidth / divisor)
+    height = math.ceil(originalHeight / divisor)
+end
+if buildHeight or buildMasks or reduced then
+    obj.clearbuffer(scratch, width, height)
+end
+if reduced then
+    obj.pixelshader("CelShadowReduce", scratch, original, {
+        originalWidth, originalHeight, divisor, 0,
+    }, "copy")
+end
+local debugTarget = reduced and scratch or original
+local inverseX, inverseY = 1 / (width * divisor), 1 / (height * divisor)
+local function preview()
+    if reduced then
+        obj.pixelshader("CelShadowPreview", original, { original, scratch }, {
+            inverseX, inverseY, 0, 0,
+        }, "copy", "clamp")
+    end
+end
+local packed = math.max(width, height) > 2048 and 1 or 0
+local threshold = edge_threshold * 0.01
+local colorWeight, lineWeight = color_weight * 0.01, line_weight * 0.01
+local detailWeight = detail_strength * 0.01
+if outer_only then
+    detailWeight = 0
+end
+-- A seed must strictly exceed the threshold. Keep the weight of an
+-- empty layer in the height formula, including its constant raised profile.
+local detailEnabled = detailWeight > 0 and (colorWeight > threshold or lineWeight > threshold) and 1 or 0
+
+local analysisInput = reduced and scratch or original
+local function detect(target, debugOutput)
+    obj.pixelshader("CelShadowSeeds", target, analysisInput, {
+        width, height, detailEnabled, debugOutput,
+        threshold, colorWeight, lineWeight, math.max(1, math.floor(line_radius / divisor + 0.5)),
+        packed, 0, 0, 0,
+    }, "copy")
+end
+
+if mode == 1 then
+    detect(debugTarget, 1)
+    preview()
+    return
+end
+
+local globalRadius, detailRadius = global_radius / divisor, detail_radius / divisor
+local heightScale = globalRadius + detailWeight * detailRadius
+if buildHeight then
+    detect(scratch, 0)
+
+    -- Once distances reach their profile radius the height is constant.
+    local reach = math.min(math.max(width, height),
+        math.max(globalRadius, detailWeight > 0 and detailRadius or 0))
+    local jump = 1
+    while jump < reach do
+        jump = jump * 2
+    end
+    while jump > 1 do
+        jump = jump * 0.5
+        obj.pixelshader("CelShadowJump", scratch, scratch, { jump, detailEnabled, packed, 0 }, "copy")
+    end
+
+    local heightParameters = {
+        globalRadius, detailRadius, detailWeight, heightScale,
+        height_shape, roundness, packed, mode == 2 and 1 or 0,
+        divisor, 0, 0, 0,
+    }
+    local heightTarget = mode == 2 and debugTarget or scratch
+    obj.pixelshader("CelShadowHeight", heightTarget, { original, scratch }, heightParameters, "copy")
+    if mode == 2 then
+        preview()
+        return
+    end
+
+    local blurRadius = math.ceil(smoothing / divisor)
+    if blurRadius > 0 then
+        local pixelX, pixelY = 1 / width, 1 / height
+        local sigma = math.max(0.5, smoothing / (3 * divisor))
+        local initialRatio = math.exp(-0.5 / (sigma * sigma))
+        local ratioChange = initialRatio * initialRatio
+        obj.pixelshader("CelShadowGaussian", scratch, scratch, {
+            pixelX, pixelY, blurRadius, initialRatio,
+            pixelX, 0, ratioChange, 0,
+        }, "copy", "clip")
+        obj.pixelshader("CelShadowGaussian", scratch, scratch, {
+            pixelX, pixelY, blurRadius, initialRatio,
+            0, pixelY, ratioChange, 0,
+        }, "copy", "clip")
+    end
+end
+
+local secondEnabled = second_shadow and 1 or 0
+local outputInputs = original
+if not maskMode or buildMasks then
+    -- When the field is absent, scratch still contains the reduced source.
+    -- Native debug views read the original to retain hidden RGB at zero alpha.
+    local lightingInputs = buildHeight and { original, scratch } or analysisInput
+    local useHeightCoverage = buildHeight and (reduced or maskMode)
+    local lightingParameters = {
+        centerX / divisor, centerY / divisor, radius / divisor, lightHeight / divisor,
+        shadow_threshold * 0.01, second_threshold * 0.01, shadow_softness * 0.01, mode,
+        heightScale, buildHeight and relief_strength * 0.01 or 0, secondEnabled, useHeightCoverage and 1 or 0,
+        radius / radiusX, radius / radiusY, light_shape, 0,
+        (centerX + offsetX) / divisor, (centerY + offsetY) / divisor, cosA, sinA,
+    }
+    local lightingTarget = maskMode and scratch or debugTarget
+    obj.pixelshader("CelShadowLighting", lightingTarget, lightingInputs, lightingParameters, "copy")
+    if not maskMode then
+        preview()
+        return
+    end
+    outputInputs = { original, scratch }
+end
+
+local function rgb(color)
+    local red = math.floor(color / 65536) % 256
+    local green = math.floor(color / 256) % 256
+    return red / 255, green / 255, (color % 256) / 255
+end
+
+local red1, green1, blue1 = rgb(shadow_color)
+local red2, green2, blue2 = rgb(second_color)
+-- AviUtl2 snapshots the source when the object is also the final render target.
+obj.pixelshader("CelShadowOutput", original, outputInputs, {
+    red1, green1, blue1, shadow_opacity * 0.01,
+    red2, green2, blue2, second_opacity * 0.01,
+    inverseX, inverseY, buildMasks and 1 or 0, mode,
+    secondEnabled, blend_mode, 0, 0,
+}, "copy", "clip")

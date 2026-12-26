@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/3f98f499-37af-427b-b7b2-3f9cf1dc7f6a
 
 ## インストール方法
 
-1. `CelShadow\_v1.0.0.au2pkg.zip` を解凍せず、AviUtl2 のプレビュー画面にドラッグ＆ドロップします。
+1. `CelShadow_v1.0.0.au2pkg.zip` を解凍せず、AviUtl2 のプレビュー画面にドラッグ＆ドロップします。
 2. 表示された内容を確認してインストールします。
 3. 立ち絵に **フィルタ効果** を追加し、**「装飾」** から `CelShadow` を選択します。
 
@@ -69,7 +69,7 @@ https://github.com/user-attachments/assets/3f98f499-37af-427b-b7b2-3f9cf1dc7f6a
 
 ## 安装方法
 
-1. 将 `CelShadow\_v1.0.0.au2pkg.zip` 直接拖到 AviUtl2 的预览窗口，无需解压。
+1. 将 `CelShadow_v1.0.0.au2pkg.zip` 直接拖到 AviUtl2 的预览窗口，无需解压。
 2. 核对窗口中列出的文件，确认安装。
 3. 给立绘添加 **滤镜效果（フィルタ効果）**，在 **「样式」（装飾）** 分类下选择 `CelShadow`。
 
@@ -123,7 +123,7 @@ CelShadow estimates the surface of your illustration from its silhouette, color 
 
 ## Installation
 
-1. Drag `CelShadow\_v1.0.0.au2pkg.zip` directly onto the AviUtl2 preview window. Leave the ZIP file intact.
+1. Drag `CelShadow_v1.0.0.au2pkg.zip` directly onto the AviUtl2 preview window. Leave the ZIP file intact.
 2. Review the listed files and confirm the installation.
 3. Add an **Filter Effect（フィルタ効果）** to the illustration and select `CelShadow` under **Decoration** (装飾).
 
